@@ -458,10 +458,63 @@ compatible, cpuinfo, partitions, dmesg) → poweroff. Kernel mica su virt:
 `CONFIG_MSDOS_PARTITION=y`, `CONFIG_DEVTMPFS` assente (mknod manuale
 corretto). Il probe gira quindi anche senza devtmpfs.
 
-Avvio del test su hardware: ora il log DEVE comparire in BOOTLOG. Se
-`sda2 registrato: NO` → il disco USB non è sda su quel hardware (cambiare
-device nel probe). Se BOOTLOG resta vuota → il kernel muore prima del
-mount dell'initramfs (probabile early-boot DT mismatch) → iterare sul DTB.
+### BREAKTHROUGH (2026-12-02): kernel mica BOOTA via GRUB/EFI con DTB core
+
+Strumentazione di diagnosi (tutta in `tools/qemu_bench/`):
+- `debug_efi_death.sh` — riproduce la morte in QEMU (GRUB+AAVMF+virt) con
+  cattura seriale completa + trace eccezioni `-d int,cpu_reset`;
+  varianti: full/nodtb/noinitrd, kernel e cmdline parametrici, QEMU_EXTRA.
+- `trace_ctx.sh` — estrae contesto abort/reset dal trace.
+- `img_header.py` — confronto header Image arm64 (text_offset/image_size).
+- `extract_zboot.py` — estrae l'Image raw dal vmlinuz Ubuntu (gzip) —
+  GRUB 2.12 NON supporta i kernel EFI zboot: il vecchio TEST B era invalido.
+- `test_direct_efi.sh` — kernel come BOOTAA64.EFI diretto senza GRUB
+  (verifica: AAVMF NON espone FDT nella config table → serve devicetree).
+- `build_core_dtb.py` — assembla un DTB core da un DTB completo
+  (cpus/timer/psci/intc/pl011/apb-pclk + memory + interrupt-parent).
+
+Cronologia della diagnosi:
+1. Riprodotto in QEMU: mica muore via GRUB/AAVMF dopo `Exiting boot
+   services`, con Data Abort ESR 0x96000010 (access flag fault) in
+   kernel+0xf14dc, FAR = "base VA di default + image_size + 0xFFE0"
+   (nokaslr) o "base default + 0xf5fe0" (KASLR) → puntatore FDT-like
+   calcolato sulla base sbagliata.
+2. Esclusi: initrd (noinitrd idem), padding DTB (compact 7.5KB idem),
+   RAM (-m 4G idem), KASLR (nokaslr idem), dipendenze moduli GRUB
+   (grub-mkimage risolve via moddep.lst), mica-specifico (il kernel
+   UBUNTU raw muore uguale!).
+3. DTB minimale costruito a mano (535 B: memory+uart+chosen) → **zero
+   abort, kernel VIVO ma silenzioso** (panic pulito: timer mancante).
+4. DTB core (cpus+timer+psci+intc+pl011+apb-pclk+memory+interrupt-parent
+   root) + earlycon=pl011 → **BOOT COMPLETO**: `Run /probe as init
+   process` → power down. Prima volta che il kernel mica passa
+   GRUB+EFI-stub.
+
+Conclusione: la catena USB (GRUB → EFI stub → kernel GKI) è VALIDA; il
+DTB completo (virt.dtb da dumpdtb, contenuto analogo al Lenovo) contiene
+qualcosa che uccide l'early boot del GKI 6.12 quando è consegnato via
+config table EFI (VA_BITS=39 + KASAN_HW_TAGS nel kernel mica; via -kernel
+lo stesso contenuto boota). Nodo killer non ancora bisettato: candidati
+i nodi NON presenti nel core (fw-cfg, gpio-keys, pl061, pcie, pl031, pmu,
+flash, virtio_mmio, platform-bus, rng-seed/kaslr-seed in /chosen).
+
+Implicazioni per l'hardware:
+- Il ThinkBook non è mai stato il problema: il DTB Lenovo completo
+  (152 KB) innesca quasi certamente lo stesso crash.
+- Prossimo passo: bisettare il nodo killer, poi costruire un "Lenovo core
+  DTB" (cpus/timer/psci/gic/uart + memory) dal mainline tb16 e rigenerare
+  `usbdisk.img` con quello + earlycon=efi.
+- U-Boot non più critico: la via GRUB funziona (il branch
+  feature/uboot-dtbloader resta utile come confronto loader).
+
+Nota: il cmdline built-in del kernel mica include `kvm-arm.mode=protected`
+e `bootconfig` (GKI). Il panic pulito "Unable to initialise architected
+timer" con DTB senza timer conferma la sensibilità DTB-dipendente.
+
+Note successive ai test hardware (storico): se `sda2 registrato: NO` →
+il disco USB non è sda su quel hardware (cambiare device nel probe). Se
+BOOTLOG resta vuota → il kernel muore prima del mount dell'initramfs →
+iterare sul DTB (ora sappiamo: curarlo, non buttarlo via).
 
 ### Test hardware 2-3 (2026-11-21): panic invisibile → diagnosi no-map
 
