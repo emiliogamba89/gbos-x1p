@@ -6,11 +6,11 @@ cp -f /mnt/c/Users/emili/Desktop/gbos-x1p/tools/qemu_bench/build_grub_efi.sh /ho
 cp -f /mnt/c/Users/emili/Desktop/gbos-x1p/tools/qemu_bench/usb-test/filter_nomap.py /home/zero89/gbos-usb/filter_nomap.py
 cp -f /mnt/c/Users/emili/Desktop/gbos-x1p/tools/qemu_bench/usb-test/probe.c /home/zero89/gbos-usb/probe.c
 # anti-cache drxfs: verifica che il copy contenga le modifiche attese
-if ! grep -q 'filter_nomap' /home/zero89/build_usb_test.sh; then
+if ! grep -q 'dtb-lenovo-core' /home/zero89/build_usb_test.sh; then
     echo "cache drxfs stale: riprovo il copy"
     sleep 3
     cp -f /mnt/c/Users/emili/Desktop/gbos-x1p/tools/qemu_bench/build_usb_test.sh /home/zero89/build_usb_test.sh
-    grep -q 'filter_nomap' /home/zero89/build_usb_test.sh || { echo "ANCORA STALE"; exit 1; }
+    grep -q 'dtb-lenovo-core' /home/zero89/build_usb_test.sh || { echo "ANCORA STALE"; exit 1; }
 fi
 # sostituisce il richiamo relativo con il path WSL diretto
 python3 - <<'PY'

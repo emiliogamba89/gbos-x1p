@@ -31,6 +31,7 @@ def extract_node(name):
         j += 1
 
 keep = ['cpus', 'timer', 'psci', 'intc@8000000', 'pl011@9000000', 'apb-pclk'] + extra
+use_orig_chosen = os.environ.get('ORIG_CHOSEN', '') == '1'
 nodes = []
 for n in keep:
     s = extract_node(n)
@@ -41,6 +42,22 @@ for n in keep:
         print(f'nodo: {n} MANCANTE (skip)')
 
 body = '\n\n'.join(nodes)
+chosen_block = ''
+if use_orig_chosen:
+    s = extract_node('chosen')
+    if s:
+        chosen_block = s
+        print('chosen ORIGINALE (con eventuali seed) incluso')
+    else:
+        print('chosen originale mancante: uso il sintetico')
+if not chosen_block:
+    chosen_block = '''\tchosen {
+\t\tstdout-path = "serial0:115200n8";
+\t};
+\taliases {
+\t\tserial0 = &uart0;
+\t};'''
+
 core = f'''\t#address-cells = <0x02>;
 \t#size-cells = <0x02>;
 \tinterrupt-parent = <0x8002>;
@@ -49,12 +66,7 @@ core = f'''\t#address-cells = <0x02>;
 
 {body}
 
-\tchosen {{
-\t\tstdout-path = "serial0:115200n8";
-\t}};
-\taliases {{
-\t\tserial0 = &uart0;
-\t}};
+{chosen_block}
 '''
 # rinomina il label del uart per &uart0
 core = core.replace('pl011@9000000', 'uart0: pl011@9000000', 1)

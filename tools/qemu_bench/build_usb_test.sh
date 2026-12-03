@@ -1,92 +1,84 @@
 #!/usr/bin/env bash
-# Costruisce la USB di test GBOS: GRUB arm64 + kernel mica + DTB + initrd probe.
+# Costruisce la USB di test GBOS v3: GRUB arm64 + kernel mica + DTB Lenovo
+# (core: senza nodi primecell/CoreSight) + initrd probe con moduli vendor.
 set -euo pipefail
 W=/home/zero89/gbos-usb
 SRC=/mnt/c/Users/emili/Desktop/gbos-x1p
 V4="$SRC/downloads/mica-16471258/v4"
-RAW="$SRC/downloads/mica-16471258/android-desktop_signed_recovery_image.bin"
-mkdir -p "$W/prefix" "$W/esp/gbos"
+KVER="6.12.81-android16-6-g08dd7534bf44-ab16287118-4k"
+mkdir -p "$W/prefix" "$W/esp/EFI/BOOT"
+rm -rf "$W/esp/gbos"; mkdir -p "$W/esp/gbos"   # niente file stale dai build precedenti
 
-echo "== [1] DTB = mainline Lenovo ThinkBook 16 (x1p42100) =="
-if [ -s "$W/dtb-lenovo.dtb" ]; then
-  cp "$W/dtb-lenovo.dtb" "$W/esp/gbos/dtb-lenovo.dtb"
-  ls -la "$W/esp/gbos/dtb-lenovo.dtb"
-else
-  echo "DTB Lenovo assente: esegui prima build_dtb_lenovo.sh" >&2
-  exit 1
+echo "== [1] DTB Lenovo core (tb16 senza primecell/CoreSight) =="
+if [ ! -s "$W/dtb-lenovo-core.dtb" ]; then
+  bash "$(dirname "$(readlink -f "$0")")/build_lenovo_core_dtb.sh"
 fi
-
-echo "== [1b] nodo ramoops nel DTB (pstore console per diagnostica panic) =="
-FDT="$W/prefix/usr/bin/fdtput"
-if [ ! -x "$FDT" ]; then
-  cd "$W"
-  ls device-tree-compiler_*.deb >/dev/null 2>&1 || apt download device-tree-compiler >/dev/null 2>&1 || true
-  dpkg-deb -x device-tree-compiler_*_arm64.deb "$W/prefix"
-fi
-DTB="$W/esp/gbos/dtb-lenovo.dtb"
-"$FDT" -c "$DTB" /reserved-memory/ramoops@c0000000
-"$FDT" -t x "$DTB" /reserved-memory/ramoops@c0000000 reg - 0x0 0xc0000000 0x0 0x100000
-"$FDT" -t s "$DTB" /reserved-memory/ramoops@c0000000 compatible ramoops
-"$FDT" -t u "$DTB" /reserved-memory/ramoops@c0000000 record-size 4096 console-size 131072 ftrace-size 0 pmsg-size 4096 ecc-size 4096
-
-echo "== [1c] no-map -> nomap-off (regioni firmware Dell/XBL/Gunyah inutili su ThinkBook) =="
-# le regioni no-map (gunyah-hyp, xbl, aop, cpucp, tme, uefi-log...) stanno a
-# inizio RAM (0x80000000-0x81d00000); il kernel GKI da 42MB caricato da
-# GRUB/EFI-stub puo' sovrapporvisi: la linear map le salta -> crash silenzioso
-# prima del primo printk. Per il probe restano riservate MA mappate.
-"$W/prefix/usr/bin/dtc" -I dtb -O dts "$DTB" 2>/dev/null > "$W/dtb-nomap.dts"
-python3 "$SRC/tools/qemu_bench/usb-test/filter_nomap.py" "$W/dtb-nomap.dts" "$W/dtb-clean.dts"
-"$W/prefix/usr/bin/dtc" -I dts -O dtb -o "$DTB" "$W/dtb-clean.dts" 2>&1 | grep -v Warning || true
-"$W/prefix/usr/bin/dtc" -I dtb -O dts "$DTB" 2>/dev/null | grep -c 'nomap-off;'
-"$W/prefix/usr/bin/dtc" -I dtb -O dts "$DTB" 2>/dev/null | grep -A3 'ramoops@'
+cp "$W/dtb-lenovo-core.dtb" "$W/esp/gbos/dtb-lenovo-core.dtb"
+ls -la "$W/esp/gbos/dtb-lenovo-core.dtb"
 
 echo "== [2] scarico/estraggo i tool (senza root) =="
 cd "$W"
-for p in grub-common grub-efi-arm64-bin mtools device-tree-compiler cpio; do
+for p in grub-common grub-efi-arm64-bin mtools device-tree-compiler cpio busybox-static; do
   ls "${p}_"*.deb >/dev/null 2>&1 || apt download "$p" >/dev/null 2>&1 || true
 done
-ls -la *.deb
-for p in grub-common grub-efi-arm64-bin mtools device-tree-compiler cpio; do
-  dpkg-deb -x "${p}_"*_arm64.deb "$W/prefix" 2>/dev/null || true
+for p in grub-common grub-efi-arm64-bin mtools device-tree-compiler cpio busybox-static; do
+  dpkg-deb -x "${p}_"*_arm64.deb "$W/prefix" 2>/dev/null || dpkg-deb -x "${p}_"*_all.deb "$W/prefix" 2>/dev/null || true
 done
 export PATH="$W/prefix/usr/bin:$PATH"
 export LD_LIBRARY_PATH="$W/prefix/usr/lib/aarch64-linux-gnu:$W/prefix/lib/aarch64-linux-gnu:${LD_LIBRARY_PATH:-}"
+BB=""
+for c in "$W"/prefix/usr/bin/busybox "$W"/prefix/bin/busybox; do
+  [ -x "$c" ] && BB="$c" && break
+done
+[ -n "$BB" ] || { echo "ERRORE: busybox non estratto"; exit 1; }
+echo "busybox: $BB"
 
-echo "== [3] probe init statico =="
-gcc -O2 -static -o "$W/esp/gbos/probe" "$SRC/tools/qemu_bench/usb-test/probe.c" \
-  2>&1 | grep -E 'error|Error' || true
+echo "== [3] probe init statico (v2 con modprobe) =="
+gcc -O2 -static -o "$W/esp/gbos/probe" "$SRC/tools/qemu_bench/usb-test/probe.c" 2>&1 | grep -E 'error|Error' || true
 ls -la "$W/esp/gbos/probe"
 
-echo "== [4] initrd probe (cpio.gz, generato con cpio reale) =="
+echo "== [4] initrd: probe + busybox + moduli vendor (modules.load) =="
 rm -rf "$W/initrd-tree"; mkdir -p "$W/initrd-tree"
 cp "$W/esp/gbos/probe" "$W/initrd-tree/probe"
 chmod 755 "$W/initrd-tree/probe"
+mkdir -p "$W/initrd-tree/bin" "$W/initrd-tree/dev" "$W/initrd-tree/proc"
+mkdir -p "$W/initrd-tree/sys" "$W/initrd-tree/tmp" "$W/initrd-tree/log"
+cp "$BB" "$W/initrd-tree/bin/busybox"
+chmod 755 "$W/initrd-tree/bin/busybox"
+# moduli vendor dal platform cpio, nella dir della versione kernel
+mkdir -p "$W/initrd-tree/lib/modules/$KVER"
+rm -rf "$W/vendor-cpio"; mkdir -p "$W/vendor-cpio"
+cd "$W/vendor-cpio"
+"$W/prefix/usr/bin/cpio" -id --quiet < "$V4/vendor_0_platform.cpio" || true
+if [ -d lib/modules ]; then
+  cp lib/modules/*.ko lib/modules/modules.* "$W/initrd-tree/lib/modules/$KVER/"
+fi
+ls "$W/initrd-tree/lib/modules/$KVER" | wc -l
 cd "$W/initrd-tree"
-mkdir -p dev proc sys tmp log
 find . | "$W/prefix/usr/bin/cpio" -o -H newc --owner=0:0 2>/dev/null \
   | gzip -6 > "$W/esp/gbos/initrd-probe.cpio.gz"
 ls -la "$W/esp/gbos/initrd-probe.cpio.gz"
 
-echo "== [5] kernel + grub.cfg (mica + ubuntu per confronto hardware) =="
+echo "== [5] kernel mica + ubuntu raw + grub.cfg =="
 cp "$V4/kernel.Image" "$W/esp/gbos/kernel.bin"
-UBK="$W/lk/boot/vmlinuz-6.8.0-149-generic"
+UBK="$W/ubuntu-Image"
 if [ -s "$UBK" ]; then
   cp "$UBK" "$W/esp/gbos/vmlinuz-ubuntu"
   ls -la "$W/esp/gbos/vmlinuz-ubuntu"
 else
-  echo "kernel ubuntu assente: apt download linux-image-6.8.0-149-generic && dpkg-deb -x -> $W/lk" >&2
+  echo "kernel ubuntu raw assente (extract_zboot.py) - TEST B omesso" >&2
 fi
 cat > "$W/esp/gbos/grub.cfg" <<'CFG'
 set default=0
 set timeout=10
 search --no-floppy --set=root --label GRUB
-menuentry 'TEST B: Ubuntu kernel 6.8 (ACPI, console video)' {
-    linux /gbos/vmlinuz-ubuntu rdinit=/probe ignore_loglevel console=tty0
+menuentry 'TEST A: kernel mica + DTB Lenovo core (earlycon EFI)' {
+    linux /gbos/kernel.bin rdinit=/probe printk.devkmsg=on ignore_loglevel panic=10 panic_print=1 earlycon=efi nokaslr
+    devicetree /gbos/dtb-lenovo-core.dtb
     initrd /gbos/initrd-probe.cpio.gz
 }
-menuentry 'TEST A: kernel mica + DTB Lenovo' {
-    linux /gbos/kernel.bin rdinit=/probe printk.devkmsg=on ignore_loglevel panic=10 panic_print=1 maxcpus=1 earlycon=efi nokaslr
-    devicetree /gbos/dtb-lenovo.dtb
+menuentry 'TEST B: kernel Ubuntu 6.8 raw (ACPI, riferimento firmware)' {
+    linux /gbos/vmlinuz-ubuntu rdinit=/probe ignore_loglevel earlycon console=tty0
     initrd /gbos/initrd-probe.cpio.gz
 }
 CFG
@@ -101,10 +93,7 @@ echo "== [7] FAT ESP 256MiB + BOOTLOG ext4 1GiB =="
 "$W/prefix/usr/bin/mcopy" -i "$W/esp.img" -s "$W/esp/EFI" "::EFI"
 "$W/prefix/usr/bin/mcopy" -i "$W/esp.img" -s "$W/esp/gbos" "::gbos"
 "$W/prefix/usr/bin/mdir" -i "$W/esp.img" ::/ | head -8
-# BOOTLOG in ext4: il kernel Ubuntu ha vfat come modulo (assente nel probe),
-# ext4 e' builtin -> il probe monta sda2 anche col kernel Ubuntu
 mke2fs -F -q -t ext4 -L BOOTLOG "$W/log.img" 1048576
-
 
 echo "== [8] usbdisk.img (MBR: p1 ESP 256MiB, p2 BOOTLOG 1GiB) =="
 python3 - "$W/esp.img" "$W/log.img" "$W/usbdisk.img" <<'PY'
@@ -130,4 +119,4 @@ with open(out, 'wb') as f:
 print('usbdisk.img:', total * 512, 'byte (p1', p1_cnt, 'sect, p2', p2_cnt, 'sect)')
 PY
 ls -la "$W/usbdisk.img"
-echo "FATTO. Prossimo passo: scrittura su PhysicalDrive2 (richiede UAC)."
+echo "FATTO. Scrittura su chiavetta: vedi write_usb.ps1 / balenaEtcher."

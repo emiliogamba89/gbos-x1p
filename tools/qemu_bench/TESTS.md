@@ -511,6 +511,45 @@ Nota: il cmdline built-in del kernel mica include `kvm-arm.mode=protected`
 e `bootconfig` (GKI). Il panic pulito "Unable to initialise architected
 timer" con DTB senza timer conferma la sensibilità DTB-dipendente.
 
+### USB v3 (2026-12-03): DTB core Lenovo + moduli vendor nel probe
+
+Bisetto completato (QEMU, GRUB+AAVMF): il killer era `pl061@9030000`
+(GPIO, compatibile `arm,primecell`) — il kernel mica muore in
+`amba_read_periphid` con external abort quando l'immagine e' caricata in
+alto dall'EFI (VA39); `pl031` invece e' innocente. Con `earlycon=pl011`
+il DTB pieno arriva fino a `of_platform_default_populate_init` e il
+backtrace completa la diagnosi. Le 54 occorrenze "primecell" del tb16
+sono tutte nodi CoreSight (STM/TPDM/funnel) → `filter_primecell.py`
+li rimuove dal DTB core.
+
+Il DTB Lenovo core (`build_lenovo_core_dtb.sh` → `dtb-lenovo-core.dtb`,
+134 KiB): tb16 COMPLETO (cpus 8x Oryon, timer, psci, GICv3, gcc, 5 x usb
++ dwc3 + PHY, reserved-memory, interconnect) meno i 54 nodi CoreSight.
+Niente più ramoops/nomap-off: le teorie precedenti erano smentite.
+
+Moduli: `CONFIG_COMMON_CLK_QCOM` e `CONFIG_PHY_QCOM_QMP` NON sono nel
+kernel mica → i driver Qualcomm (gcc-x1p42100, phy-qcom-qmp-usb,
+clk-rpmh, dwc3-msm...) viaggiano come moduli nel
+`vendor_0_platform.cpio`. Probe v2 (`usb-test/probe.c`):
+- initrd con `/bin/busybox` (busybox-static) + `lib/modules/<KVER>/`
+  con i 98 .ko + modules.dep/alias/softdep/load
+- il probe esegue `busybox modprobe` per ogni riga di `modules.load`
+  (l'ordine ufficiale di Google) con output loggato
+- breadcrumb su console seriale (write(1)) + errno su mknod/mount
+- bug fix: il mknod ora sta ALL'INIZIO del loop di polling (se sda2 è
+  già in /proc/partitions alla prima iterazione, il break scattava prima
+  della creazione del nodo → mount falliva con "Can't lookup blockdev")
+- attesa USB 60 s (i moduli impiegano tempo: gcc→phy→dwc3)
+
+Validato in QEMU end-to-end: `Run /probe` → 98 modprobe (errori qcom
+loggati su virt, attesi) → sda2 → ext4 → `gbos-probe.log` (816 righe,
+con sezioni moduli/partizioni/dmesg) → poweroff pulito.
+
+`usbdisk.img` v3: TEST A (mica + DTB Lenovo core, `earlycon=efi nokaslr`,
+default) e TEST B (kernel Ubuntu 6.8 RAW — estratto dallo zboot con
+`extract_zboot.py` perché GRUB 2.12 non carica gli EFI zboot — avvio
+ACPI puro, riferimento firmware). ESP ripulita dai file stale al build.
+
 Note successive ai test hardware (storico): se `sda2 registrato: NO` →
 il disco USB non è sda su quel hardware (cambiare device nel probe). Se
 BOOTLOG resta vuota → il kernel muore prima del mount dell'initramfs →
