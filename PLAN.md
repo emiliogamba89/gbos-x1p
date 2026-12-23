@@ -6,9 +6,59 @@
 > originali e aggiungere un layer di compatibilità locale), adattandolo alla piattaforma
 > Qualcomm X1 / Windows-on-ARM.
 
-**Stato documento**: v1.1 — vedi "Stato attuale" qui sotto.
+**Stato documento**: v2.0 — piano a fasi da `gbos-x1p-analisi-e-piano-implementazione.md`
+(21/12/2026) integrato; stato Fase 0 completato e verificato (23/12/2026).
+**Branch di lavoro**: `feature/fase0-safety` (main intatto per il nuovo lavoro;
+il merge precedente del branch U-Boot è già in main).
 **Riservatezza immagini**: il recovery Google non va mai ridistribuito; tutto viene
 scaricato e costruito localmente (come richiedono anche gbrunch e gbos-vm).
+
+## Piano a fasi (documento di analisi) e stato
+
+Vincoli invariati del documento: solo branch dedicata; nessuna scrittura
+sull'SSD interno; **nessun test su hardware reale prima della Fase 0
+completata e verificata** (ora satisfied: vedi sotto).
+
+| Fase | Contenuto | Stato (2026-12-23) |
+|---|---|---|
+| **0 — Safety lockdown** | Rimozione fwupd/update_engine/update_verifier/gscutil/check_tpm_clear/flashrom/futility/crossystem/elogtool/vpd; fstab nvme/mmc_host rimossi; efi_pstore disabilitato; log crash-safe fixed-size; grep 0.8 | ✅ **COMPLETATA E VERIFICATA** (`tools/qemu_bench/fase0_lockdown.py`, `fase0_grep.py`; EROFS patchate in `/home/zero89/fase0/`, grep 0.8 = 0 hit su system e vendor) |
+| **1 — Boot probe GRUB+devicetree** | 1.1 script QEMU GRUB→devicetree→EFI stub (`probe_grub_dt_qemu.sh`); 1.2 criterio boot fino a init; 1.3 USB probe; 1.4 test ThinkBook; 1.5 piano B U-Boot/booti (branch mergeata, deprioritizzata); 1.6 inventario hardware nel log | 1.1 ✅ script pronto e validato in QEMU (consegna DTB via EFI config table confermata); 1.2 ✅ con DTB virt completa meno pl061/pl031 (boot fino a `Run /probe` + log FAT fixed-size); 1.3 ✅ `usbdisk.img` v4 pronta (TEST A DTB originale / TEST B core / TEST C Ubuntu); **1.4 in attesa di authorization per il test hardware** (Fase 0 ora completata) |
+| **2 — Firmware e driver X1P-42-100** | 2.1 estrazione firmware da Windows; 2.2 regulatory.db; 2.3 confronto DTS mainline; 2.4 driver solo kABI intatto; 2.5 feature pack; 2.6 aggiornamento recovery solo dopo Fase 0 | ⏳ non avviata |
+| **3 — Vendor mica adattato** | 3.1 software KeyMint/Gatekeeper; 3.2 display-density; 3.3 vendor EROFS con label preservate (tecnica Fase 0 riusata); 3.4 GPU Adreno X1-45 (incognita principale); 3.5 audio; 3.6 confronto vendor quartz HP | ⏳ non avviata |
+| **4 — USB completa e installer** | 4.1-4.4 USB completa → setup/launcher → installer esterno con guardie (seriale disco, mai rimpicciolire NTFS); 4.5 pattern `googlebook_image_rebuilder` (profili, chiave AVB locale versionata, update che conserva i dati) | ⏳ non avviata |
+
+### Fase 0 — dettaglio item per item
+
+| Item | Stato | Nota |
+|---|---|---|
+| 0.1 updater/fwupd/flash tool rimossi | ✅ | system: 10 binari svuotati + 6 rc disabilitati; vendor: 8 binari svuotati + 6 rc disabilitati (incluso `desktop_kernel_max_rollforward_boot.rc` che eseguiva `crossystem`) |
+| 0.2 TPM/gscutil/check_tpm_clear | ✅ | binari system svuotati + rc disabilitati; **driver TPM assenti** (`CONFIG_TCG_TPM` non impostato, nessun modulo tpm.*) → `/dev/tpm0` non esiste; il probe lo verifica a boot |
+| 0.3 cmdline vendor pulita | ✅ | grep `writeable/flashrom/futility/vpd/crossystem/elogtool/spi-intel` su cmdline.txt e bootconfig.txt: 0 match |
+| 0.4 fstab nvme/mmc_host rimossi | ✅ | 2 righe rimosse da `fstab.android-desktop`; `usb` conservata |
+| 0.5 efi_pstore disabilitato | ✅ | `efi_pstore.pstore_disable=1` in tutte le voci GRUB; **verificato in QEMU**: parametro riconosciuto e backend efi_pstore non registrato (CONFIG_EFI_VARS_PSTORE=y attivo di default) |
+| 0.6 rc board-specifici Dell | ✅ verificado | nessun rc Dell power/thermal/RAPL nel vendor (i match "Dell" sono audio USB soundbar e ids, non scritture firmware) |
+| 0.7 repack EROFS con label | ✅ | overlay.tar PAX + `SCHILY.xattr.security.selinux` lette dall'originale; build verifica xattr e byte-per-byte dei file non toccati + fsck |
+| 0.8 grep di manutenzione | ✅ | `fase0_grep.py`: 0 hit su `/system/etc/init` (91 file) e `/vendor/etc/init` (102 file) dei EROFS patchati |
+| 0.9 logging crash-safe fixed-size | ✅ | BOOTLOG **FAT32** (leggibile da Windows; VFAT builtin nel kernel mica); probe alloca `gbos-probe.log` a **16 MiB fixed-size** con header `GBOSPROBE1`+datalen, scrive all'offset 64 senza truncate finale; validato in QEMU |
+
+### Note di correzione al documento (verificate)
+
+1. **CHID matching non si applica al kernel mica**: il repo Fedoradescribe
+   lo **systemd-stub** (`.dtbauto` + `.hwids`); il kernel mica usa lo
+   **EFI stub del kernel**, che non ha CHID matching. Il metodo GRUB
+   `devicetree` (consegna DTB nella EFI configuration table prima di
+   StartImage) è comunque valido e replicato, ma il crash che osserviamo
+   non è il CHID matching.
+2. **earlycon=efifb non supportato** dal kernel mica (CONFIG_FRAMEBUFFER_CONSOLE
+   e FB_EFI assenti): si usa `earlycon=efi` (CONFIG_EFI_EARLYCON=y).
+3. **DTB Lenovo non testabile in QEMU virt**: descrive CPU `qcom,oryon`
+   con feature (LSE/MTE/PAC) non emulate da cortex-a76 → "Undefined
+   instruction" a t=0. In QEMU si valida con la DTB virt completa meno
+   `pl061`/`pl031` (i killer AMBA `amba_read_periphid`); la DTB "core"
+   senza nodo PCI host non vede il disco USB (xhci è PCI).
+4. Il killer AMBA trovato in QEMU è `pl061` (GPIO, `arm,primecell`);
+   le 54 occorrenze "primecell" del DTB Lenovo sono nodi CoreSight →
+   rimossi nel DTB core (`dtb-lenovo-core.dtb`).
 
 ## Stato attuale (2026-11-21)
 

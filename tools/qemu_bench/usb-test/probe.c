@@ -43,7 +43,10 @@ static void dumpfile(const char *path, const char *title) {
     if (fd < 0) { wlog("\n===== "); wlog(title); wlog(" (non disponibile)\n"); return; }
     wlog("\n===== "); wlog(title); wlog(" =====\n");
     ssize_t n;
-    while ((n = read(fd, buf, sizeof(buf))) > 0) write(logfd, buf, n);
+    while ((n = read(fd, buf, sizeof(buf))) > 0) {
+        if (logfd >= 0) write(logfd, buf, n);
+        write(1, buf, n);   /* anche su console seriale per il debug */
+    }
     close(fd);
 }
 
@@ -122,8 +125,10 @@ int main(void) {
     wlog("=== GBOS bring-up probe v2 (mica kernel su ThinkBook) ===\n");
 
     /* 1. moduli vendor: gcc/phy/dwc3 -> USB su hardware reale */
+    dumpfile("/proc/partitions", "partitions PRIMA dei modprobe");
     load_modules();
     dumpfile("/proc/modules", "moduli caricati");
+    dumpfile("/proc/partitions", "partitions DOPO i modprobe");
 
     /* 2. attende che il kernel registri sda2 (dopo moduli: max 60 s) */
     int sda2_ok = 0;
@@ -156,7 +161,18 @@ int main(void) {
     dumpfile("/sys/firmware/devicetree/base/model", "DT model");
     dumpfile("/sys/firmware/devicetree/base/compatible", "DT compatible");
     dumpfile("/proc/cpuinfo", "cpuinfo");
+    dumpfile("/proc/cmdline", "cmdline (verifica efi_pstore.pstore_disable=1)");
     dumpfile("/proc/partitions", "partitions");
+    /* inventario hardware (Fase 1.6): PCI/USB + device senza driver */
+    dumpfile("/sys/bus/pci/devices", "inventario PCI");
+    dumpfile("/sys/bus/usb/devices", "inventario USB");
+    {
+        struct stat st;
+        if (stat("/dev/tpm0", &st) == 0)
+            wlog("\nATTENZIONE: /dev/tpm0 presente (FASE 0.2 violata)\n");
+        else
+            wlog("\nTPM: /dev/tpm0 assente (driver non caricati, FASE 0.2 OK)\n");
+    }
     dumpfile("/sys/bus/usb/devices", " disposit USB (sysfs)");
     dumpfile("/proc/meminfo", "meminfo");
     dump_pstore();
@@ -172,7 +188,11 @@ int main(void) {
     }
     fsync(logfd); close(logfd);
 
-    /* 4. copia su BOOTLOG: monta /dev/sda2 (vfat o ext4) */
+    /* 4. copia su BOOTLOG: monta /dev/sda2 (FAT32 leggibile da Windows).
+     * FASE 0.9: file a DIMENSIONE FISSA (crash-safe): si alloca con
+     * truncate a LOG_FIXED, si scrive l'header + i dati all'offset 0 e
+     * NON si fa truncate finale -> il file resta grande e leggibile da
+     * Windows anche se il kernel muore a meta' scrittura. */
     mkdir("/log", 0755);
     int mounted = mount("/dev/sda2", "/log", "vfat", 0, NULL) == 0;
     wlogf("mount vfat: %s errno=%d\n", mounted ? "OK" : "FAIL", errno);
@@ -181,12 +201,27 @@ int main(void) {
         wlogf("mount ext4: %s errno=%d\n", mounted ? "OK" : "FAIL", errno);
     }
     if (mounted) {
+        const off_t LOG_FIXED = 16 * 1024 * 1024; /* 16 MiB fixed-size */
         char buf[65536];
         int in = open("/tmp/log.tmp", O_RDONLY);
+        off_t datalen = (in >= 0) ? lseek(in, 0, SEEK_END) : 0;
+        if (in >= 0) lseek(in, 0, SEEK_SET);
         int out = open("/log/gbos-probe.log", O_CREAT | O_WRONLY | O_TRUNC, 0644);
-        if (in >= 0 && out >= 0) {
-            ssize_t n;
-            while ((n = read(in, buf, sizeof(buf))) > 0) write(out, buf, n);
+        if (out >= 0) {
+            /* alloca a dimensione fissa PRIMA di scrivere: crash-safe */
+            if (ftruncate(out, LOG_FIXED) != 0)
+                wlogf("ftruncate fixed-size fallita errno=%d\n", errno);
+            /* header di 64 byte: magic + datalen; i dati partono a offset 64 */
+            char hdr[64];
+            memset(hdr, 0, sizeof(hdr));
+            memcpy(hdr, "GBOSPROBE1", 10);
+            memcpy(hdr + 16, &datalen, sizeof(datalen));
+            if (write(out, hdr, sizeof(hdr)) == sizeof(hdr)) {
+                ssize_t dn;
+                while ((dn = (in >= 0 ? read(in, buf, sizeof(buf)) : 0)) > 0) {
+                    if (write(out, buf, dn) != dn) break;
+                }
+            }
             fsync(out);
         }
         if (in >= 0) close(in);

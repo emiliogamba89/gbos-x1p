@@ -368,6 +368,61 @@ prima di ruotare il log. Seriale live: `/home/zero89/qemu-serial-live.log`.
 
 ---
 
+## Fase 0 SAFETY lockdown (2026-12-23, branch feature/fase0-safety)
+
+Documento di riferimento: `gbos-x1p-analisi-e-piano-implementazione.md`
+(21/12/2026). Vincolo: nessun test hardware prima della Fase 0 completata.
+
+Script:
+- `fase0_lockdown.py` — patcha le EROFS **originali** system/vendor con
+  overlay.tar PAX + xattr SELinux originali (tecnica vendor_port.py:
+  mkfs.erofs --incremental=data --tar=f + root xattr restore + CRC32C).
+  Output `/home/zero89/fase0/{system,vendor}-fase0.erofs`. Verifica:
+  fsck, byte-per-byte dei file patchati, xattr e mode preservati, file
+  non toccati invariati.
+- `fase0_grep.py` — grep 0.8 ricorsivo su /system/etc/init e /vendor/etc/init.
+
+Patch applicate:
+- system: 10 binari svuotati (gscutil, gsctool, gscd, check_tpm_clear,
+  gscutil-executor, update_engine, update_engine_client, update_verifier,
+  updater-wrapper-system, google_desktop_firmware_updater) + 6 rc
+  sostituiti con commenti (nessun service attivo).
+- vendor: 8 binari svuotati (flashrom, futility, crossystem, elogtool,
+  fwupdmgr, fwupd-binder, fwupd_blocking_update, fw-updater-wrapper) +
+  6 rc disabilitati (fwupd.rc con `on boot start fwupd` nonostante
+  `disabled`, flashrom.rc, vpd.rc, futility/vpd-executor, e
+  desktop_kernel_max_rollforward_boot.rc che eseguiva crossystem) +
+  fstab.android-desktop senza le 2 righe voldmanaged nvme/mmc_host.
+
+Risultati verifica:
+- grep 0.8: **0 hit** su entrambi (prima: 10 hit system, 26 hit vendor).
+- TPM: CONFIG_TCG_TPM assente, nessun modulo tpm.* → /dev/tpm0 inesistente
+  (il probe lo verifica a boot).
+- efi_pstore: CONFIG_EFI_VARS_PSTORE=y attivo di default; cmdline
+  `efi_pstore.pstore_disable=1` **verificata in QEMU**: parametro
+  riconosciuto (nessun "Unknown kernel command line parameters") e
+  backend efi_pstore NON registrato. (`pstore_disable=1` senza prefisso
+  è invece "Unknown": il nome con prefisso modulo è quello corretto.)
+- 0.6 board Dell: nessun rc power/thermal/RAPL Dell; i match "Dell" sono
+  audio USB soundbar e ids.
+
+USB v4 (`build_usb_test.sh`): BOOTLOG **FAT32** (leggibile da Windows,
+VFAT builtin), probe v3 con log **16 MiB fixed-size** + header GBOSPROBE1,
+inventario hardware PCI/USB, dump /proc/cmdline, check /dev/tpm0.
+Voci GRUB: TEST A DTB Lenovo originale (stock), TEST B DTB Lenovo core
+(senza CoreSight), TEST C kernel Ubuntu raw. Tutte con
+`efi_pstore.pstore_disable=1 earlycon=efi nokaslr`.
+
+Nota QEMU (importante per i test futuri): la DTB "core" generata con
+build_core_dtb.py **non include il nodo PCI host** → senza PCI non c'è
+xhci → disco USB mai enumerato. Per validare il probe in QEMU usare la
+DTB virt completa meno pl061@9030000 e pl031@9010000
+(`remove_nodes.py` → `virt-nokiller.dtb`): sda2 SI + mount vfat OK.
+La DTB Lenovo non è testabile in QEMU virt (CPU qcom,oryon con feature
+non emulate → Undefined instruction a t=0).
+
+---
+
 ## USB bring-up nativo su ThinkBook (Fase 2, 2026-11-21)
 
 Obiettivo: primo boot reale del kernel mica sul ThinkBook 16 G7 QOY via USB,
