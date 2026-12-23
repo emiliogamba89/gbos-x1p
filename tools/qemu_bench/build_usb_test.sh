@@ -15,6 +15,15 @@ if [ ! -s "$W/dtb-lenovo-core.dtb" ]; then
 fi
 cp "$W/dtb-lenovo-core.dtb" "$W/esp/gbos/dtb-lenovo-core.dtb"
 ls -la "$W/esp/gbos/dtb-lenovo-core.dtb"
+# DTB Lenovo ORIGINALE (stock) per TEST A: deve essere presente nell'ESP,
+# altrimenti GRUB non la trova e lo stub genera una DTB vuota.
+if [ -s "$W/dtb-lenovo.dtb" ]; then
+  cp "$W/dtb-lenovo.dtb" "$W/esp/gbos/dtb-lenovo.dtb"
+  ls -la "$W/esp/gbos/dtb-lenovo.dtb"
+else
+  echo "ERRORE: dtb-lenovo.dtb (originale) manca in $W" >&2
+  exit 1
+fi
 
 echo "== [2] scarico/estraggo i tool (senza root) =="
 cd "$W"
